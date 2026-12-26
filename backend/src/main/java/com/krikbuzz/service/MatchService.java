@@ -20,6 +20,11 @@ public class MatchService {
     }
     public Map<String,Object> getMatch(String id){
         var match=matches.findById(id).orElseThrow(()->new ApiException(404,"Match not found"));
+        return getMatch(match);
+    }
+
+    public Map<String,Object> getMatch(com.krikbuzz.entity.Match match){
+        String id=match.getId();
         var inning=innings.findByMatchIdAndInningsNumber(id,match.getCurrentInnings()).orElse(null);
         Integer runs=0;
         Integer wickets=0;

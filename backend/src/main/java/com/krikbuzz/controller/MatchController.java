@@ -22,7 +22,7 @@ public class MatchController {
     private final MatchService matchService;
     public MatchController(MatchRepository matches,BallRepository balls,MatchService matchService){this.matches=matches;this.balls=balls;this.matchService=matchService;}
     @GetMapping public List<Map<String,Object>> list(){
-        return matches.findAll().stream().map(m->matchService.getMatch(m.getId())).toList();
+        return matches.findAll().stream().map(matchService::getMatch).toList();
     }
     @GetMapping("/{id}") public Map<String,Object> get(@PathVariable String id){return matchService.getMatch(id);}
     @GetMapping("/{id}/balls")
