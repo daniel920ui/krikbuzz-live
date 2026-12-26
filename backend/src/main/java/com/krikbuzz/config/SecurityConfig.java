@@ -51,7 +51,7 @@ public class SecurityConfig {
                 }))
             .authorizeHttpRequests(auth->auth
                 .requestMatchers("/api/health","/api/auth/**","/ws/**","/topic/**").permitAll()
-                .requestMatchers(org.springframework.http.HttpMethod.GET,"/api/matches","/api/matches/*","/api/matches/*/balls","/api/matches/*/leaderboard","/api/matches/*/chat","/api/cricket/matches","/api/cricket/matches/*").permitAll()
+                .requestMatchers(org.springframework.http.HttpMethod.GET,"/api/matches","/api/matches/*","/api/matches/*/balls","/api/matches/*/scorecard","/api/matches/*/leaderboard","/api/matches/*/chat","/api/cricket/matches","/api/cricket/matches/*").permitAll()
                 .requestMatchers(org.springframework.http.HttpMethod.POST,"/api/matches/*/ask","/api/cricket/matches/*/insight").permitAll()
                 .requestMatchers("/api/diagnostics/gemini").hasRole("ADMIN")
                 .requestMatchers("/api/profile","/api/matches/*/predictions","/api/matches/*/chat","/api/matches/*/simulate","/api/matches/*/simulate/**").authenticated()

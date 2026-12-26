@@ -248,8 +248,37 @@ throw new GeminiHttpException(
         String q=question.toLowerCase(java.util.Locale.ROOT);
         boolean supported=q.contains("score") || q.contains("run") || q.contains("wicket") || q.contains("out") ||
                 q.contains("over") || q.contains("top scorer") || q.contains("highest individual") || q.contains("who scored the most");
-        if(supported) return databaseAnswer;
-        return "I can only answer questions about the current score, wickets, completed overs, run rate, or batsman totals in the stored match data.";
+        if(!supported) return "I can only answer questions about the current score, wickets, completed overs, run rate, or batsman totals in the stored match data.";
+        if(apiKey==null || apiKey.isBlank() || inCooldown()) return databaseAnswer;
+        try{
+            int legal=inning.getLegalBalls();
+            double rr=legal==0?0.0:inning.getTotalRuns()/((double)legal/6.0);
+            String verifiedFacts=String.format(java.util.Locale.ROOT,
+                    "Teams: %s vs %s; Innings: %d; Score: %d/%d; Overs: %s; Run rate: %.2f; Verified fact: %s",
+                    match.getTeamA(),match.getTeamB(),match.getCurrentInnings(),
+                    inning.getTotalRuns(),inning.getWickets(),MatchService.formatOvers(legal),rr,databaseAnswer);
+            String prompt="Answer the cricket fan's question in one concise, factual sentence using ONLY these verified database facts. "
+                    +"Do NOT invent, add, predict, or alter any numbers, players, or statistics.\nFacts: "+verifiedFacts
+                    +"\nQuestion: "+question;
+            geminiRequests.incrementAndGet();
+            String generated=generateText(prompt,Duration.ofSeconds(5));
+            if(generated==null || generated.isBlank()) return databaseAnswer;
+            geminiSuccesses.incrementAndGet();
+            lastSuccess.set(Instant.now());
+            lastErrorCategory.set("NONE");
+            return generated.trim().replace("\n"," ");
+        }catch(GeminiHttpException e){
+            lastStatus.set(e.status);
+            lastErrorCategory.set(errorCategory(e.status));
+            if(e.status==429) startCooldown();
+            recordFailure();
+            return databaseAnswer;
+        }catch(RuntimeException e){
+            lastStatus.set(-1);
+            lastErrorCategory.set("ASK_FALLBACK");
+            recordFailure();
+            return databaseAnswer;
+        }
     }
 
     private String localAskFallback(String matchId,int inningsNumber,com.krikbuzz.entity.Inning inning,String question){

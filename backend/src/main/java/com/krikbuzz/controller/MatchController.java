@@ -25,6 +25,7 @@ public class MatchController {
         return matches.findAll().stream().map(matchService::getMatch).toList();
     }
     @GetMapping("/{id}") public Map<String,Object> get(@PathVariable String id){return matchService.getMatch(id);}
+    @GetMapping("/{id}/scorecard") public Map<String,Object> scorecard(@PathVariable String id){return matchService.getScorecard(id);}
     @GetMapping("/{id}/balls")
     public BallsResponse balls(@PathVariable String id,@RequestParam(defaultValue="0") int since){
         if(since<0) throw new ApiException(422,"since must be zero or greater");
