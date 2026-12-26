@@ -9,9 +9,10 @@ import org.springframework.boot.ApplicationRunner;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.event.TransactionPhase;
 import org.springframework.transaction.event.TransactionalEventListener;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import com.krikbuzz.dto.ApiDtos.BallDto;
 import com.krikbuzz.entity.Ball;
@@ -31,6 +32,7 @@ public class SimulatorService implements ApplicationRunner {
     private final AiService ai;
     private final PredictionService predictions;
     private final ApplicationEventPublisher events;
+    private final TransactionTemplate transactionTemplate;
     private final Object lock=new Object();
     private final Random random=new Random();
     private static final Map<String,String[]> BATSMEN=Map.of(
@@ -46,18 +48,24 @@ public class SimulatorService implements ApplicationRunner {
 
     public SimulatorService(MatchRepository matches,InningRepository innings,BallRepository balls,
                             MatchWebSocketHandler socket,AiService ai,PredictionService predictions,
-                            ApplicationEventPublisher events){
+                            ApplicationEventPublisher events,PlatformTransactionManager transactionManager){
         this.matches=matches;this.innings=innings;this.balls=balls;this.socket=socket;this.ai=ai;
         this.predictions=predictions;this.events=events;
+        this.transactionTemplate=new TransactionTemplate(transactionManager);
     }
     @Override public void run(ApplicationArguments args){
         if(!simulatorEnabled)return;
-        synchronized(lock){seed();}
+        seed();
         running=true;
     }
 
-    @Transactional
     public void seed(){
+        synchronized(lock){
+            transactionTemplate.executeWithoutResult(status->seedInternal());
+        }
+    }
+
+    private void seedInternal(){
         var match=matches.findById("demo").orElseGet(()->{
             var m=new Match();m.setId("demo");m.setTeamA("India");m.setTeamB("Australia");m.setStatus("LIVE");m.setCurrentInnings(1);return matches.save(m);
         });
@@ -74,15 +82,19 @@ public class SimulatorService implements ApplicationRunner {
             innings.save(current);
         }
     }
+
     @Scheduled(fixedDelay=2500, initialDelay=2500)
-    @Transactional
     public void tick(){if(running && simulatorEnabled) generate(); }
 
-    @Transactional
     public void generate(){
         if (!simulatorEnabled) return;
         synchronized(lock){
-            seed();
+            transactionTemplate.executeWithoutResult(status->generateInTransaction());
+        }
+    }
+
+    private void generateInTransaction(){
+            seedInternal();
             var match=matches.findByIdForUpdate("demo").orElseThrow();
             if (!"demo".equals(match.getId())) return;
             var inning=innings.findByMatchIdAndInningsNumber("demo",match.getCurrentInnings()).orElseThrow();
@@ -151,7 +163,6 @@ public class SimulatorService implements ApplicationRunner {
                     legal,batsman,bowler,batsmanRuns);
             events.publishEvent(new BallCommittedEvent(seq, fallback, match.getId(), ball, scoredInnings, dto));
             if(legal && (inning.getLegalBalls()%6)==0) predictions.scoreOver("demo",scoredInnings,overNumber);
-        }
     }
 
     @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)
