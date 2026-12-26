@@ -137,7 +137,7 @@ export default function RealMatchClient({ idPromise }: { idPromise: Promise<stri
           <button className="btn btn-ghost" disabled={state === "loading"} onClick={() => { setState("loading"); setReload(v => v + 1); }}><RefreshCw size={15} className={state === "loading" ? "spin" : ""}/> Refresh scorecard</button>
         </div>
       </div>
-      {snapshot.stale && <p className="auth-error">This cached scorecard could not be refreshed. Provider figures below are the latest available.</p>}
+      {snapshot.stale && state !== "error" && <p className="auth-error">This cached scorecard could not be refreshed. Provider figures below are the latest available.</p>}
       <section className="panel real-summary">
         <div className="score-top"><span className={`live-tag ${match.state === "LIVE" ? "" : "not-live"}`}>{match.state === "LIVE" && <span className="live-dot"/>}{match.state} · {match.status}</span>
           {match.mode === "REAL_MATCH" && <span className="provider-pill">Provider score</span>}</div>

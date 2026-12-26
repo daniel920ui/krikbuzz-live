@@ -6,8 +6,8 @@ import { Activity, Bell, ChevronRight, CircleUserRound, LayoutDashboard, Search,
 import { API_BASE, api, token } from "@/lib/api";
 import { useAuthenticated } from "@/lib/authSession";
 
-type Match = { id:string; teamA:string; teamB:string; status:string; innings:number; runs:number; wickets:number; legalBalls:number; overs:string; runRate:string; recentBalls:{runs:number;wicket:boolean;seq:number;commentary:string}[] };
-type Ball = { type?:string; seq:number; matchId?:string; innings:number; over:number; ball:number; runs:number; wickets:number; commentary:string; legal?:boolean; batsman?:string; bowler?:string; batsmanRuns?:number };
+type Match = { id:string; teamA:string; teamB:string; status:string; format?:string; innings:number; runs:number; wickets:number; legalBalls:number; overs:string; runRate:string; recentBalls:{runs:number;wicket:boolean;seq:number;commentary:string}[] };
+type Ball = { type?:string; seq:number; matchId?:string; innings:number; over:number; ball:number; runs:number; wickets:number; commentary:string; commentarySource?:string; legal?:boolean; batsman?:string; bowler?:string; batsmanRuns?:number };
 type ChatMessage = { username:string; text:string };
 
 function formatOvers(legalBalls:number){
@@ -88,7 +88,11 @@ export default function Home() {
             if(message.seq<=lastAppliedSeq){
               // Allow live Gemini commentary upgrades for an already-seen ball without double-counting runs/wickets.
               if(typeof message.commentary==="string" && message.commentary.trim()){
-                setBalls(v=>v.map(b=>b.seq===message.seq?{...b,commentary:message.commentary}:b));
+                setBalls(v=>v.map(b=>{
+                  if(b.seq!==message.seq) return b;
+                  if(b.commentarySource==="GEMINI" && message.commentarySource!=="GEMINI") return b;
+                  return {...b,commentary:message.commentary,commentarySource:message.commentarySource??b.commentarySource};
+                }));
               }
               return;
             }
@@ -208,7 +212,7 @@ export default function Home() {
       <div className="live-grid">
         <div className="main-col">
           <section className="score-card">
-            <div className="score-top"><span className="live-tag"><span className="live-dot"/> T20 SIMULATOR · {match?.status||"LIVE"}</span><span className="match-meta">Demo match · {match?.id||"demo"}</span></div>
+            <div className="score-top"><span className="live-tag"><span className="live-dot"/> {match?.format?match.format.toUpperCase():"DEMO MATCH"} · {match?.status||"LIVE"}</span><span className="match-meta">Demo match · {match?.id||"demo"}</span></div>
             <div className="teams">
               <div className="team"><div className="team-name">{match?.teamA||"India"}</div><div className="flag">{(match?.teamA||"India").slice(0,3).toUpperCase()}</div></div>
               <div className="vs"><div className="score">{match?.runs||0}<small>/{match?.wickets||0}</small></div><small>{match?.overs||"0.0"} OVERS</small></div>
@@ -217,9 +221,9 @@ export default function Home() {
             <div className="stats-row"><div className="stat"><span>Current RR</span><strong>{match?.runRate||"0.00"}</strong></div><div className="stat"><span>Current innings</span><strong>{match?.innings||1}</strong></div><div className="stat"><span>Striker</span><strong>{striker}</strong></div><div className="stat"><span>Bowler</span><strong>{bowler}</strong></div></div>
           </section>
           <section className="panel" style={{marginTop:18}}>
-            <div className="tabs">{["Overview","Commentary","Scorecard","Predictions","Fan Chat"].map(t=> <button key={t} className={tab===t?"active":""} onClick={()=>setTab(t)}>{t}</button>)}</div>
-            {tab==="Overview"&&<><div className="panel-head"><h2>This over</h2><span>Live sequence</span></div><div className="ball-strip">{recentBalls.length?recentBalls.map((b,i)=><div key={b.seq||i} className={`ball ${b.wickets?"wicket":b.runs>=4?"boundary":b.legal===false?"extra":""}`}>{b.wickets?"W":b.runs}</div>):<div className="ball" title="Waiting for live delivery">–</div>}</div></>}
-            {tab==="Commentary"&&<><div className="panel-head"><h2>Ball-by-ball</h2><span>{balls.length} deliveries</span></div>{balls.slice(-12).reverse().map(b=><div className="commentary-item" key={b.seq}><div className="over-ball">{b.over}.{b.ball}</div><p>{b.commentary}</p></div>)}</>}
+            <div className="tabs" role="tablist" aria-label="Match sections">{["Overview","Commentary","Scorecard","Predictions","Fan Chat"].map(t=> <button key={t} role="tab" aria-selected={tab===t} className={tab===t?"active":""} onClick={()=>setTab(t)}>{t}</button>)}</div>
+            {tab==="Overview"&&<><div className="panel-head"><h2>This over</h2><span>Live sequence</span></div><div className="ball-strip">{recentBalls.length?recentBalls.map((b,i)=>{const kind=b.wickets?"wicket":b.legal===false?"extra":b.runs>=4?"boundary":b.runs===0?"dot":"";const label=b.wickets?"Wicket":b.legal===false?`Extra (${b.runs})`:b.runs>=4?`Boundary (${b.runs})`:b.runs===0?"Dot ball":`${b.runs} run${b.runs===1?"":"s"}`;return <div key={b.seq||i} className={`ball ${kind}`} title={label} aria-label={label}>{b.wickets?"W":b.runs}</div>;}):<div className="ball dot" title="Waiting for live delivery">–</div>}</div></>}
+            {tab==="Commentary"&&<><div className="panel-head"><h2>Ball-by-ball</h2><span>{balls.length} deliveries</span></div>{balls.length?balls.slice(-12).reverse().map(b=><div className="commentary-item" key={b.seq}><div className="over-ball">{b.over}.{b.ball}</div><p>{b.commentary}</p></div>):<p style={{color:"var(--muted)"}}>Waiting for deliveries…</p>}</>}
             {tab==="Scorecard"&&<><div className="panel-head"><h2>Batting</h2><span>{match?.runs}/{match?.wickets} · {match?.overs} overs</span></div><div className="batsman-row header"><div>Batter</div><div>R</div><div>B</div><div>SR</div></div><div className="batsman-row striker"><div>{striker}</div><div>{strikerRuns}</div><div>{strikerBallsFaced}</div><div>{strikerStrikeRate}</div></div><div className="batsman-row"><div>Bowler: {bowler}</div><div>—</div><div>—</div></div></>}
             {tab==="Predictions"&&<><div className="panel-head"><h2>Predict the next over</h2><span>Closes at over start</span></div><div className="prediction-options">{["0-5","6-10","11+"].map(b=><button key={b} disabled={!match} onClick={()=>submitPrediction(b)}>{b} runs</button>)}</div>{predictionMessage&&<div className="ai-answer" style={{marginTop:12}}>{predictionMessage}</div>}</>}
             {tab==="Fan Chat"&&<><div className="panel-head"><h2>Fan zone</h2><span>{chat.length} live</span></div><div className="chat-list">{chat.length?chat.map((m,i)=><div className="chat-message" key={i}><div className="avatar">{m.username.slice(0,2).toUpperCase()}</div><div><strong>{m.username}</strong><p>{m.text}</p></div></div>):<div className="chat-message"><div className="avatar">KB</div><div><strong>Krikbuzz</strong><p>Welcome to the live fan zone.</p></div></div>}</div><div className="chat-input"><input value={chatText} onChange={e=>setChatText(e.target.value)} onKeyDown={e=>e.key==="Enter"&&sendChat()} placeholder="Share the moment..."/><button className="btn btn-lime" onClick={sendChat}>Send</button></div></>}
