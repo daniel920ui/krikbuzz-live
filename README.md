@@ -14,9 +14,11 @@ mvn spring-boot:run
 ```
 
 The backend runs at `http://localhost:8080` using an H2 file database unless PostgreSQL is supplied. Configure the following environment variables before starting (see `DEPLOYMENT.md`):
-- `DATABASE_URL` (for the local H2 fallback: `jdbc:h2:file:./data/krikbuzz;MODE=PostgreSQL`), `DATABASE_USERNAME`, `DATABASE_PASSWORD`
+- `DATABASE_URL` - accepts a JDBC URL (`jdbc:postgresql://localhost:5432/krikbuzz`, or the local H2 fallback `jdbc:h2:file:./data/krikbuzz;MODE=PostgreSQL`) **or** a URL-style PostgreSQL string (`postgresql://user:password@host:5432/krikbuzz?sslmode=require`). URL-style values are normalized to a JDBC URL at startup; credentials embedded in the URL are used when `DATABASE_USERNAME`/`DATABASE_PASSWORD` are not set.
+- `DATABASE_USERNAME`, `DATABASE_PASSWORD`
 - `JWT_SECRET` (at least 32 characters; startup fails when missing)
 - Optional: `GEMINI_API_KEY`, `GEMINI_MODEL`, `SPORTMONKS_API_TOKEN`
+- Local PostgreSQL database: `krikbuzz` (user `krikbuzz`); run with `SPRING_PROFILES_ACTIVE=postgres`.
 
 Demo admin:
 - Set `DEMO_ADMIN_EMAIL` and `DEMO_ADMIN_PASSWORD` before starting the backend.

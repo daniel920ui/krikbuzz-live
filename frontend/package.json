@@ -7,7 +7,7 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "test": "node --experimental-vm-modules --test tests/real-match-state.test.mjs"
+    "test": "node --experimental-vm-modules --test tests/real-match-state.test.mjs tests/batting-state.test.mjs tests/bowler-stats.test.mjs tests/live-deliveries.test.mjs"
   },
   "dependencies": {
     "framer-motion": "^15.0.3",

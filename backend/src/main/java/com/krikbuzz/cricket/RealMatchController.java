@@ -13,6 +13,7 @@ import org.springframework.web.bind.annotation.RestController;
 @RestController
 @RequestMapping("/api/cricket")
 public class RealMatchController {
+
     private final RealMatches matches;
     private final RealMatchInsightService insights;
 
@@ -22,17 +23,23 @@ public class RealMatchController {
     }
 
     @GetMapping("/matches")
-    public List<Snapshot<Summary>> list() { return matches.all(); }
+    public List<Snapshot<Summary>> list() {
+        return matches.all();
+    }
 
     @GetMapping("/matches/{id}")
     public Snapshot<Details> details(@PathVariable long id) {
-        if (id <= 0) throw new ApiException(400, "Invalid real match ID");
+        if (id <= 0) {
+            throw new ApiException(400, "Invalid real match ID");
+        }
         return matches.details(id);
     }
 
     @PostMapping("/matches/{id}/insight")
     public Insight explain(@PathVariable long id) {
-        if (id <= 0) throw new ApiException(400, "Invalid real match ID");
+        if (id <= 0) {
+            throw new ApiException(400, "Invalid real match ID");
+        }
         return insights.explain(matches.details(id));
     }
 }

@@ -36,12 +36,12 @@ public class SimulatorService implements ApplicationRunner {
     private final Object lock=new Object();
     private final Random random=new Random();
     private static final Map<String,String[]> BATSMEN=Map.of(
-            "India",new String[]{"R. Sharma","S. Gill","V. Kohli","S. Iyer","K. Rahul","H. Pandya"},
-            "Australia",new String[]{"D. Warner","T. Head","M. Marsh","S. Smith","G. Maxwell","M. Wade"});
+            "India",BattingOrder.forTeam("India"),
+            "Australia",BattingOrder.forTeam("Australia"));
     private static final Map<String,String[]> BOWLERS=Map.of(
             "India",new String[]{"J. Bumrah","M. Shami","R. Jadeja","K. Yadav","A. Patel"},
             "Australia",new String[]{"P. Cummins","J. Hazlewood","M. Starc","A. Zampa","G. Maxwell"});
-    private static final String FALLBACK_BATSMEN="R. Sharma";
+    private static final String FALLBACK_BATSMEN=BattingOrder.FALLBACK;
     private static final String FALLBACK_BOWLER="J. Bumrah";
     private volatile boolean running=true;
     @Value("${app.simulator.enabled:true}") private boolean simulatorEnabled;
@@ -60,6 +60,7 @@ public class SimulatorService implements ApplicationRunner {
     }
 
     public void seed(){
+        if(!simulatorEnabled)return;
         synchronized(lock){
             transactionTemplate.executeWithoutResult(status->seedInternal());
         }
@@ -93,6 +94,50 @@ public class SimulatorService implements ApplicationRunner {
         }
     }
 
+    /** Replays the current innings cycle to find which batsman is on strike for the next delivery. */
+    private String strikerFor(Match match,Inning inning,String[] battingOrder){
+            // A freshly reset innings cycle has no deliveries yet (all counters zero): the opener faces.
+            int runs=inning.getTotalRuns()==null?0:inning.getTotalRuns();
+            int wickets=inning.getWickets()==null?0:inning.getWickets();
+            int legal=inning.getLegalBalls()==null?0:inning.getLegalBalls();
+            if(runs==0 && wickets==0 && legal==0 && battingOrder.length>0) return battingOrder[0];
+            var cycleBalls=currentCycleBalls(match.getId(),inning.getInningsNumber());
+            var state=BattingState.replay(java.util.Arrays.asList(battingOrder),cycleBalls);
+            String striker=state.striker();
+            if(striker!=null && !striker.isBlank()) return striker;
+            // Vacant striker end (batting order exhausted): fall back to the next not-out batsman.
+            for(var batter:state.batters()){ if(!batter.out) return batter.name; }
+            return battingOrder[0];
+    }
+
+    /** Persisted deliveries of the latest contiguous seq block for the given innings. */
+    private java.util.List<Ball> currentCycleBalls(String matchId,int inningsNumber){
+            var innings=balls.findByMatchIdAndInningInningsNumberOrderBySeqAsc(matchId,inningsNumber);
+            if(innings.isEmpty()) return java.util.List.of();
+            int start=innings.size()-1;
+            int prevSeq=innings.get(start).getSeq();
+            for(int i=start-1;i>=0;i--){
+                int curSeq=innings.get(i).getSeq();
+                if(prevSeq-curSeq>1) break;
+                start=i;
+                prevSeq=curSeq;
+            }
+            return innings.subList(start,innings.size());
+    }
+
+    /**
+     * Over index for the next delivery. Derived from legal deliveries only, so wides and no-balls
+     * never advance the over and the next legal delivery after the sixth starts the next over.
+     */
+    public static int overNumberFor(int legalBalls){
+            return Math.max(0,legalBalls)/6;
+    }
+
+    /** Legal ball number (1-6) for the next delivery. Extras do not increment the legal ball count. */
+    public static int ballNumberFor(int legalBalls){
+            return (Math.max(0,legalBalls)%6)+1;
+    }
+
     private void generateInTransaction(){
             seedInternal();
             var match=matches.findByIdForUpdate("demo").orElseThrow();
@@ -100,9 +145,9 @@ public class SimulatorService implements ApplicationRunner {
             var inning=innings.findByMatchIdAndInningsNumber("demo",match.getCurrentInnings()).orElseThrow();
             if(!"LIVE".equals(inning.getStatus())) return;
             int seq=balls.findTopByMatchIdOrderBySeqDesc("demo").map(Ball::getSeq).orElse(0)+1;
-            int legalBalls=inning.getLegalBalls();
-            int ballNumber=(legalBalls%6)+1;
-            int overNumber=legalBalls/6;
+            int legalBalls=inning.getLegalBalls()==null?0:inning.getLegalBalls();
+            int ballNumber=ballNumberFor(legalBalls);
+            int overNumber=overNumberFor(legalBalls);
             int roll=random.nextInt(100);
             int batsmanRuns; int extras=0; boolean wicket=false; boolean legal=true;
             // Realistic T20 delivery distribution (~1.3 runs/ball, ~7.8 RPO) including dot balls.
@@ -120,7 +165,10 @@ public class SimulatorService implements ApplicationRunner {
             String bowlingTeam=battingTeam.equals(match.getTeamA())?match.getTeamB():match.getTeamA();
             String[] batsmen=BATSMEN.getOrDefault(battingTeam,new String[]{FALLBACK_BATSMEN});
             String[] bowlers=BOWLERS.getOrDefault(bowlingTeam,new String[]{FALLBACK_BOWLER});
-            String batsman=batsmen[(overNumber/3)%batsmen.length];
+            // Attribute the delivery to the batsman actually on strike, derived from the persisted
+            // deliveries of the current innings cycle (respecting strike rotation, over changes and
+            // wicket replacements).
+            String batsman=strikerFor(match,inning,batsmen);
             String bowler=bowlers[overNumber%bowlers.length];
             var ball=new Ball();ball.setMatch(match);ball.setInning(inning);ball.setSeq(seq);
             ball.setOverNumber(overNumber);ball.setBallNumber(ballNumber);ball.setBatsmanRuns(batsmanRuns);
@@ -136,7 +184,9 @@ public class SimulatorService implements ApplicationRunner {
             if(legal) inning.setLegalBalls(inning.getLegalBalls()+1);
             int scoredInnings=inning.getInningsNumber();
             innings.save(inning);
-            if(inning.getWickets()>=10 || inning.getLegalBalls()>=120){
+            // All out when the batting order is exhausted (last batsman dismissed), or 20 overs.
+            int allOutWickets=Math.max(1,batsmen.length-1);
+            if(inning.getWickets()>=allOutWickets || inning.getLegalBalls()>=120){
                 inning.setStatus("COMPLETE");
                 innings.save(inning);
                 if(match.getCurrentInnings()==1){

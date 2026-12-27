@@ -19,8 +19,12 @@ public class PredictionService {
     public PredictionService(PredictionRepository predictions,PredictionScoreRepository scores,MatchRepository matches,
                              InningRepository innings,BallRepository balls){this.predictions=predictions;this.scores=scores;this.matches=matches;this.innings=innings;this.balls=balls;}
 
+    private static final java.util.Set<String> BUCKETS=java.util.Set.of("0-5","6-10","11+");
+
     @Transactional
     public Prediction submit(String matchId,PredictionRequest request,User user){
+        if(request.bucket()==null || !BUCKETS.contains(request.bucket()))
+            throw new ApiException(400,"bucket must be one of 0-5, 6-10, 11+");
         var match=matches.findById(matchId).orElseThrow(()->new ApiException(404,"Match not found"));
         var inning=innings.findByMatchIdAndInningsNumber(matchId,request.innings()).orElseThrow(()->new ApiException(404,"Innings not found"));
         if(!"LIVE".equals(match.getStatus()) || !"LIVE".equals(inning.getStatus()))

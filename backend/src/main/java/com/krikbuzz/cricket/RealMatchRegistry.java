@@ -9,14 +9,19 @@ import org.springframework.stereotype.Repository;
 
 @Repository
 class RealMatchRegistry {
+
     private final JdbcTemplate jdbc;
 
-    RealMatchRegistry(JdbcTemplate jdbc) { this.jdbc = jdbc; }
+    RealMatchRegistry(JdbcTemplate jdbc) {
+        this.jdbc = jdbc;
+    }
 
     void record(RealMatchDtos.Summary match, Instant syncedAt) {
         long id = Long.parseLong(match.id());
         OffsetDateTime timestamp = syncedAt.atOffset(ZoneOffset.UTC);
-        if (advance(match.provider(), id, timestamp) != 0) return;
+        if (advance(match.provider(), id, timestamp) != 0) {
+            return;
+        }
         try {
             jdbc.update("INSERT INTO real_cricket_matches (provider, provider_match_id, last_synced_at) VALUES (?, ?, ?)",
                     match.provider(), id, timestamp);

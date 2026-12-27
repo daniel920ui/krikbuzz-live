@@ -10,6 +10,7 @@ import java.util.stream.StreamSupport;
 import static com.krikbuzz.cricket.RealMatchDtos.*;
 
 final class SportmonksMapper {
+
     static final String PROVIDER = "SPORTMONKS";
 
     Summary summary(JsonNode node) {
@@ -28,7 +29,9 @@ final class SportmonksMapper {
         Map<Long, String> players = new HashMap<>();
         rows(node, "lineup").forEach(player -> {
             String name = text(player, "fullname");
-            if (name != null && player.path("id").isIntegralNumber()) players.put(player.path("id").longValue(), name);
+            if (name != null && player.path("id").isIntegralNumber()) {
+                players.put(player.path("id").longValue(), name);
+            }
         });
         return new Details(summary(node), text(node.path("venue"), "name"),
                 rows(node, "batting").map(r -> new Batter(player(players, r, "player_id"), integer(r, "score"),
@@ -45,24 +48,33 @@ final class SportmonksMapper {
 
     private Team team(JsonNode node) {
         String logo = text(node, "image_path");
-        if (logo != null && !logo.startsWith("https://cdn.sportmonks.com/")) logo = null;
+        if (logo != null && !logo.startsWith("https://cdn.sportmonks.com/")) {
+            logo = null;
+        }
         return new Team(id(node, "id"), required(node, "name"), text(node, "code"), logo);
     }
 
     private State state(String status, JsonNode live) {
         return switch (status) {
-            case "Finished", "Aban.", "Cancl." -> State.COMPLETED;
-            case "NS", "Postp.", "Delayed" -> State.UPCOMING;
-            case "1st Innings", "2nd Innings", "3rd Innings", "4th Innings", "Innings Break",
-                 "Stump Day 1", "Stump Day 2", "Stump Day 3", "Stump Day 4", "Tea Break", "Lunch", "Dinner", "Int." -> State.LIVE;
-            default -> live.asBoolean(false) ? State.LIVE : State.UNKNOWN;
+            case "Finished", "Aban.", "Cancl." ->
+                State.COMPLETED;
+            case "NS", "Postp.", "Delayed" ->
+                State.UPCOMING;
+            case "1st Innings", "2nd Innings", "3rd Innings", "4th Innings", "Innings Break", "Stump Day 1", "Stump Day 2", "Stump Day 3", "Stump Day 4", "Tea Break", "Lunch", "Dinner", "Int." ->
+                State.LIVE;
+            default ->
+                live.asBoolean(false) ? State.LIVE : State.UNKNOWN;
         };
     }
 
     private static Stream<JsonNode> rows(JsonNode node, String field) {
         JsonNode array = node.path(field);
-        if (array.isMissingNode() || array.isNull()) return Stream.empty();
-        if (!array.isArray()) throw new IllegalArgumentException("Invalid provider collection");
+        if (array.isMissingNode() || array.isNull()) {
+            return Stream.empty();
+        }
+        if (!array.isArray()) {
+            throw new IllegalArgumentException("Invalid provider collection");
+        }
         return StreamSupport.stream(array.spliterator(), false);
     }
 
@@ -73,8 +85,9 @@ final class SportmonksMapper {
 
     private static long id(JsonNode node, String field) {
         JsonNode n = node.path(field);
-        if (!n.isIntegralNumber() || !n.canConvertToLong() || n.longValue() <= 0)
+        if (!n.isIntegralNumber() || !n.canConvertToLong() || n.longValue() <= 0) {
             throw new IllegalArgumentException("Invalid provider ID");
+        }
         return n.longValue();
     }
 
@@ -95,7 +108,9 @@ final class SportmonksMapper {
 
     private static String required(JsonNode node, String field) {
         String value = text(node, field);
-        if (value == null) throw new IllegalArgumentException("Invalid provider fixture");
+        if (value == null) {
+            throw new IllegalArgumentException("Invalid provider fixture");
+        }
         return value;
     }
 }

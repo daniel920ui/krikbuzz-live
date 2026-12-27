@@ -5,9 +5,12 @@ import { useEffect, useState } from "react";
 import { Activity, Bell, ChevronRight, CircleUserRound, LayoutDashboard, Search, Sparkles, Trophy, Zap } from "lucide-react";
 import { API_BASE, api, token } from "@/lib/api";
 import { useAuthenticated } from "@/lib/authSession";
+import { deriveBattingState, currentCycleBalls, currentOverBalls, battingOrderForTeam, normalizePlayerName, type BatsmanStats } from "@/lib/battingState";
+import { aggregateBowlers, currentBowlerFigures } from "@/lib/bowlerStats";
+import { mergeDelivery, scoreFromDeliveries, MAX_DELIVERIES, type LiveDelivery } from "@/lib/liveDeliveries";
 
-type Match = { id:string; teamA:string; teamB:string; status:string; format?:string; innings:number; runs:number; wickets:number; legalBalls:number; overs:string; runRate:string; recentBalls:{runs:number;wicket:boolean;seq:number;commentary:string}[] };
-type Ball = { type?:string; seq:number; matchId?:string; innings:number; over:number; ball:number; runs:number; wickets:number; commentary:string; commentarySource?:string; legal?:boolean; batsman?:string; bowler?:string; batsmanRuns?:number };
+type Match = { id:string; teamA:string; teamB:string; status:string; format?:string; innings:number; runs:number; wickets:number; legalBalls:number; overs:string; runRate:string; recentBalls:{runs:number;wicket:boolean;seq:number;commentary:string}[]; striker?:BatsmanStats|null; nonStriker?:BatsmanStats|null };
+type Ball = LiveDelivery & { type?:string; matchId?:string };
 type ChatMessage = { username:string; text:string };
 
 function formatOvers(legalBalls:number){
@@ -58,14 +61,8 @@ export default function Home() {
           const maxSeq=Math.max(...response.balls.map(ball=>ball.seq));
           lastSeq=Math.max(lastSeq,maxSeq);
           lastAppliedSeq=Math.max(lastAppliedSeq,maxSeq);
-          setBalls(current=>{
-            const next=[...current];
-            response.balls.forEach(ball=>{
-              if(!next.some(existing=>existing.seq===ball.seq)) next.push(ball);
-            });
-            next.sort((a,b)=>a.seq-b.seq);
-            return next.slice(-80);
-          });
+          // Same merge as the WebSocket: a delivery already in the feed is never counted twice.
+          setBalls(current=>response.balls.reduce((feed,ball)=>mergeDelivery(feed,ball),current));
         }
       }catch{}
       finally{ballRefreshInFlight=false}
@@ -86,27 +83,19 @@ export default function Home() {
           if(message.type=== "ball") {
             if(typeof message.seq!=="number") return;
             if(message.seq<=lastAppliedSeq){
-              // Allow live Gemini commentary upgrades for an already-seen ball without double-counting runs/wickets.
-              if(typeof message.commentary==="string" && message.commentary.trim()){
-                setBalls(v=>v.map(b=>{
-                  if(b.seq!==message.seq) return b;
-                  if(b.commentarySource==="GEMINI" && message.commentarySource!=="GEMINI") return b;
-                  return {...b,commentary:message.commentary,commentarySource:message.commentarySource??b.commentarySource};
-                }));
-              }
+              // Already counted: this frame can only upgrade the commentary of that delivery, it
+              // never adds its runs or wickets a second time.
+              setBalls(v=>mergeDelivery(v,message as Ball));
               return;
             }
             lastAppliedSeq=message.seq;
             lastSeq=Math.max(lastSeq,message.seq);
-            setBalls(v=>v.some(b=>b.seq===message.seq)?v:[...v,message as Ball].slice(-80));
+            setBalls(v=>mergeDelivery(v,message as Ball));
+            // The live score is derived from the persisted deliveries, so only the innings marker
+            // is taken from the frame: a replayed or duplicated frame cannot move the score twice.
             setMatch(current=>{
-              if(!current) return current;
-              const sameInnings=current.innings===message.innings;
-              const runs=(sameInnings?current.runs:0)+Number(message.runs||0);
-              const wickets=(sameInnings?current.wickets:0)+Number(message.wickets||0);
-              const legalBalls=(sameInnings?current.legalBalls:0)+(message.legal?1:0);
-              const runRate=legalBalls===0?"0.00":(runs/(legalBalls/6)).toFixed(2);
-              return {...current,innings:message.innings,runs,wickets,legalBalls,overs:formatOvers(legalBalls),runRate};
+              if(!current || current.innings===message.innings) return current;
+              return {...current,innings:message.innings};
             });
           }else if(message.type=== "chat"){
             setChat(v=>[...v,{username:message.username,text:message.text}]);
@@ -132,7 +121,7 @@ export default function Home() {
       else setError(results[0].reason instanceof Error?results[0].reason.message:"Unable to load match");
       if(results[1].status==="fulfilled"){
         const list=results[1].value.balls;
-        setBalls(list.slice(-80));
+        setBalls(list.slice(-MAX_DELIVERIES));
         if(list.length){
           lastSeq=Math.max(...list.map(b=>b.seq));
           lastAppliedSeq=lastSeq;
@@ -177,15 +166,44 @@ export default function Home() {
     }catch(e){setPredictionMessage("");setError(e instanceof Error?e.message:"Prediction failed")}
   }
 
-  const currentInningsBalls=balls.filter(b=>b.innings===match?.innings);
+  const currentInnings=match?.innings??1;
+  const currentInningsBalls=balls.filter(b=>b.innings===currentInnings);
   const latestBall=currentInningsBalls[currentInningsBalls.length-1];
-  const striker=latestBall?.batsman||"—";
-  const bowler=latestBall?.bowler||"—";
-  const strikerDeliveries=currentInningsBalls.filter(b=>b.batsman===striker);
-  const strikerRuns=strikerDeliveries.reduce((sum,b)=>sum+(b.batsmanRuns??0),0);
-  const strikerBallsFaced=strikerDeliveries.filter(b=>b.legal!==false).length;
-  const strikerStrikeRate=strikerBallsFaced===0?"-":(strikerRuns*100/strikerBallsFaced).toFixed(1);
-  const recentBalls=balls.slice(-12);
+  const bowler=normalizePlayerName(latestBall?.bowler)||"—";
+  // Live striker/non-striker derived from the persisted delivery sequence using cricket strike
+  // rules (odd runs rotate, end of over rotates, a wicket replaces only the dismissed batsman),
+  // scoped to the current innings cycle so looped demo games never mix cycles.
+  const cycleBalls=currentCycleBalls(balls as never, currentInnings);
+  // The live score is a pure function of the persisted deliveries of the current cycle, so it is
+  // identical after a browser refresh and cannot be moved twice by a repeated WebSocket frame.
+  // If the newest delivery seen belongs to another (finished) cycle, the summary snapshot is used.
+  const newestSeq=balls.length?balls[balls.length-1].seq:0;
+  const cycleLastSeq=cycleBalls.length?cycleBalls[cycleBalls.length-1].seq:null;
+  const scoreIsLive=cycleLastSeq!==null && cycleLastSeq===newestSeq;
+  const cycleScore=scoreFromDeliveries(cycleBalls);
+  const runs=scoreIsLive?cycleScore.runs:(match?.runs??0);
+  const wickets=scoreIsLive?cycleScore.wickets:(match?.wickets??0);
+  const legalBalls=scoreIsLive?cycleScore.legalBalls:(match?.legalBalls??0);
+  const overs=formatOvers(legalBalls);
+  const runRate=legalBalls===0?"0.00":(runs/(legalBalls/6)).toFixed(2);
+  const battingOrder=battingOrderForTeam(currentInnings===2?match?.teamB:match?.teamA);
+  const derivedBatting=deriveBattingState(cycleBalls as never, battingOrder);
+  const striker=(cycleBalls.length?derivedBatting.striker:(match?.striker??derivedBatting.striker)) as BatsmanStats|null;
+  const nonStriker=(cycleBalls.length?derivedBatting.nonStriker:(match?.nonStriker??derivedBatting.nonStriker)) as BatsmanStats|null;
+  const strikerName=normalizePlayerName(striker?.name)||"—";
+  const nonStrikerName=normalizePlayerName(nonStriker?.name)||"—";
+  // Every batsman who has batted: the two at the crease are listed first, then all dismissed or
+  // not-out batsmen with their own preserved figures.
+  const otherBatters=derivedBatting.batters.filter(b=>b.batted && !b.striker && b.name!==nonStriker?.name);
+  // Figures of the bowler who delivered the latest ball, aggregated from the current cycle's
+  // persisted deliveries (mirrors MatchService.getScorecard: legal balls, runs conceded, wickets, economy).
+  const bowlerFigures=currentBowlerFigures(cycleBalls);
+  // Every bowler who has bowled in the innings, each with his own independent figures.
+  const bowlingFigures=aggregateBowlers(cycleBalls);
+  // "This over" shows only the current over of the current innings cycle: six legal deliveries
+  // (plus any extras bowled in that over), never a previous demo cycle that reused the same over
+  // number, and never the last 12 balls.
+  const recentBalls=currentOverBalls(balls, match?.innings??1);
 
   return <div className="shell">
     <header className="topbar">
@@ -215,16 +233,24 @@ export default function Home() {
             <div className="score-top"><span className="live-tag"><span className="live-dot"/> {match?.format?match.format.toUpperCase():"DEMO MATCH"} · {match?.status||"LIVE"}</span><span className="match-meta">Demo match · {match?.id||"demo"}</span></div>
             <div className="teams">
               <div className="team"><div className="team-name">{match?.teamA||"India"}</div><div className="flag">{(match?.teamA||"India").slice(0,3).toUpperCase()}</div></div>
-              <div className="vs"><div className="score">{match?.runs||0}<small>/{match?.wickets||0}</small></div><small>{match?.overs||"0.0"} OVERS</small></div>
+              <div className="vs"><div className="score">{runs}<small>/{wickets}</small></div><small>{overs} OVERS</small></div>
               <div className="team"><div className="team-name">{match?.teamB||"Australia"}</div><div className="flag">{(match?.teamB||"Australia").slice(0,3).toUpperCase()}</div></div>
             </div>
-            <div className="stats-row"><div className="stat"><span>Current RR</span><strong>{match?.runRate||"0.00"}</strong></div><div className="stat"><span>Current innings</span><strong>{match?.innings||1}</strong></div><div className="stat"><span>Striker</span><strong>{striker}</strong></div><div className="stat"><span>Bowler</span><strong>{bowler}</strong></div></div>
+            <div className="stats-row"><div className="stat"><span>Current RR</span><strong>{runRate}</strong></div><div className="stat"><span>Current innings</span><strong>{currentInnings}</strong></div><div className="stat"><span>Striker</span><strong>{strikerName}{striker?<span className="striker-star" aria-label="on strike">*</span>:null}</strong></div><div className="stat"><span>Non-striker</span><strong>{nonStrikerName}</strong></div><div className="stat"><span>Bowler</span><strong>{bowler}</strong></div></div>
           </section>
           <section className="panel" style={{marginTop:18}}>
             <div className="tabs" role="tablist" aria-label="Match sections">{["Overview","Commentary","Scorecard","Predictions","Fan Chat"].map(t=> <button key={t} role="tab" aria-selected={tab===t} className={tab===t?"active":""} onClick={()=>setTab(t)}>{t}</button>)}</div>
             {tab==="Overview"&&<><div className="panel-head"><h2>This over</h2><span>Live sequence</span></div><div className="ball-strip">{recentBalls.length?recentBalls.map((b,i)=>{const kind=b.wickets?"wicket":b.legal===false?"extra":b.runs>=4?"boundary":b.runs===0?"dot":"";const label=b.wickets?"Wicket":b.legal===false?`Extra (${b.runs})`:b.runs>=4?`Boundary (${b.runs})`:b.runs===0?"Dot ball":`${b.runs} run${b.runs===1?"":"s"}`;return <div key={b.seq||i} className={`ball ${kind}`} title={label} aria-label={label}>{b.wickets?"W":b.runs}</div>;}):<div className="ball dot" title="Waiting for live delivery">–</div>}</div></>}
             {tab==="Commentary"&&<><div className="panel-head"><h2>Ball-by-ball</h2><span>{balls.length} deliveries</span></div>{balls.length?balls.slice(-12).reverse().map(b=><div className="commentary-item" key={b.seq}><div className="over-ball">{b.over}.{b.ball}</div><p>{b.commentary}</p></div>):<p style={{color:"var(--muted)"}}>Waiting for deliveries…</p>}</>}
-            {tab==="Scorecard"&&<><div className="panel-head"><h2>Batting</h2><span>{match?.runs}/{match?.wickets} · {match?.overs} overs</span></div><div className="batsman-row header"><div>Batter</div><div>R</div><div>B</div><div>SR</div></div><div className="batsman-row striker"><div>{striker}</div><div>{strikerRuns}</div><div>{strikerBallsFaced}</div><div>{strikerStrikeRate}</div></div><div className="batsman-row"><div>Bowler: {bowler}</div><div>—</div><div>—</div></div></>}
+            {tab==="Scorecard"&&<>
+              <div className="panel-head"><h2>Batting</h2><span>{runs}/{wickets} · {overs} overs</span></div>
+              <div className="batsman-row header"><div>Batter</div><div>R</div><div>B</div><div>4s</div><div>6s</div><div>SR</div></div>
+              {[striker,nonStriker].filter(Boolean).map((b,i)=><div className={`batsman-row ${b!.striker?"striker":""}`} key={b!.name+i} data-testid={b!.striker?"striker-row":"non-striker-row"}><div>{normalizePlayerName(b!.name)}{b!.striker&&<span className="striker-star" aria-label="on strike"> *</span>}<span className="batter-status">{b!.status}</span></div><div>{b!.runs}</div><div>{b!.balls}</div><div>{b!.fours}</div><div>{b!.sixes}</div><div>{b!.strikeRate}</div></div>)}
+              {otherBatters.map(b=><div className={`batsman-row ${b.out?"out":""}`} key={b.name} data-testid="batter-row"><div>{normalizePlayerName(b.name)}<span className="batter-status">{b.status}</span></div><div>{b.runs}</div><div>{b.balls}</div><div>{b.fours}</div><div>{b.sixes}</div><div>{b.strikeRate}</div></div>)}
+              <div className="batsman-row header bowler-row"><div>Bowler</div><div>O</div><div>R</div><div>W</div><div>Econ</div></div>
+              {bowlingFigures.length===0&&<div className="batsman-row bowler-row" data-testid="bowler-row"><div>Bowler: {bowler}</div><div>{bowlerFigures?.overs??"—"}</div><div>{bowlerFigures?.runsConceded??"—"}</div><div>{bowlerFigures?.wickets??"—"}</div><div>{bowlerFigures?.economy??"—"}</div></div>}
+              {bowlingFigures.map((b,i)=>{const isCurrent=b.name===bowlerFigures?.name;return <div className={`batsman-row bowler-row ${isCurrent?"striker":""}`} key={b.name} data-testid={isCurrent?"bowler-row":`bowler-row-${i}`}><div>{normalizePlayerName(b.name)}{isCurrent?<span className="striker-star" aria-label="current bowler">*</span>:null}</div><div>{isCurrent?bowlerFigures?.overs:b.overs}</div><div>{isCurrent?bowlerFigures?.runsConceded:b.runsConceded}</div><div>{isCurrent?bowlerFigures?.wickets:b.wickets}</div><div>{isCurrent?bowlerFigures?.economy:b.economy}</div></div>})}
+            </>}
             {tab==="Predictions"&&<><div className="panel-head"><h2>Predict the next over</h2><span>Closes at over start</span></div><div className="prediction-options">{["0-5","6-10","11+"].map(b=><button key={b} disabled={!match} onClick={()=>submitPrediction(b)}>{b} runs</button>)}</div>{predictionMessage&&<div className="ai-answer" style={{marginTop:12}}>{predictionMessage}</div>}</>}
             {tab==="Fan Chat"&&<><div className="panel-head"><h2>Fan zone</h2><span>{chat.length} live</span></div><div className="chat-list">{chat.length?chat.map((m,i)=><div className="chat-message" key={i}><div className="avatar">{m.username.slice(0,2).toUpperCase()}</div><div><strong>{m.username}</strong><p>{m.text}</p></div></div>):<div className="chat-message"><div className="avatar">KB</div><div><strong>Krikbuzz</strong><p>Welcome to the live fan zone.</p></div></div>}</div><div className="chat-input"><input value={chatText} onChange={e=>setChatText(e.target.value)} onKeyDown={e=>e.key==="Enter"&&sendChat()} placeholder="Share the moment..."/><button className="btn btn-lime" onClick={sendChat}>Send</button></div></>}
           </section>

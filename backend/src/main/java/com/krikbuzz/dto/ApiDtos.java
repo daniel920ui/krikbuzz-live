@@ -10,7 +10,7 @@ public class ApiDtos {
     public record BallDto(int seq,String matchId,int innings,int over,int ball,int runs,int wickets,String commentary,String commentarySource,
                           boolean legal,String batsman,String bowler,Integer batsmanRuns) {}
     public record BallsResponse(List<BallDto> balls) {}
-    public record PredictionRequest(@Min(1) int innings,@Min(0) int over,@Pattern(regexp="0-5|6-10|11+") String bucket) {}
+    public record PredictionRequest(@Min(1) int innings,@Min(0) int over,@Pattern(regexp="0-5|6-10|11\\+") String bucket) {}
     public record ChatRequest(@NotBlank String text) {}
     public record QuestionRequest(@NotBlank String question) {}
     public record AnswerResponse(String answer) {}

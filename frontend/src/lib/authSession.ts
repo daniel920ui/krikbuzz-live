@@ -11,7 +11,7 @@ function notify() {
 }
 
 function subscribe(listener: () => void) {
-  if (typeof window === "undefined") return () => {};
+  if (typeof window === "undefined") return () => { };
   window.addEventListener("storage", listener);
   window.addEventListener(AUTH_EVENT, listener);
   return () => {

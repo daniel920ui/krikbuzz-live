@@ -94,8 +94,8 @@ public class AiService {
         }catch(GeminiHttpException e){
             int status=e.status;lastStatus.set(status);lastErrorCategory.set(errorCategory(status));
             if (status == 429) startCooldown();
-            log.error("Gemini API ERROR: status={}, providerStatus={}, message={}",
-        status, e.providerStatus, e.getMessage());
+            // Provider error text is untrusted and may echo request data; keep it out of logs.
+            log.error("Gemini API ERROR: status={}, providerStatus={}", status, e.providerStatus);
             recordFailure();markFallback(lastErrorCategory.get(),ball,fallback);
         }catch(WebClientResponseException e){
             int status=e.getStatusCode().value();lastStatus.set(status);lastErrorCategory.set(errorCategory(status));
@@ -244,10 +244,12 @@ throw new GeminiHttpException(
         var match=matches.findById(matchId).orElseThrow(()->new com.krikbuzz.exception.ApiException(404,"Match not found"));
         var inning=innings.findByMatchIdAndInningsNumber(matchId,match.getCurrentInnings()).orElse(null);
         if(inning==null) return "I don't have enough match data to answer that question.";
-        String databaseAnswer=localAskFallback(matchId,match.getCurrentInnings(),inning,question);
         String q=question.toLowerCase(java.util.Locale.ROOT);
         boolean supported=q.contains("score") || q.contains("run") || q.contains("wicket") || q.contains("out") ||
                 q.contains("over") || q.contains("top scorer") || q.contains("highest individual") || q.contains("who scored the most");
+        // Substring "out" also appears in words like "about"/"without"; require a word boundary for the wicket intent.
+        boolean wicketWord=java.util.regex.Pattern.compile("\\bout\\b|\\bouts\\b").matcher(q).find();
+        String databaseAnswer=localAskFallback(matchId,match.getCurrentInnings(),inning,question,wicketWord);
         if(!supported) return "I can only answer questions about the current score, wickets, completed overs, run rate, or batsman totals in the stored match data.";
         if(apiKey==null || apiKey.isBlank() || inCooldown()) return databaseAnswer;
         try{
@@ -281,9 +283,9 @@ throw new GeminiHttpException(
         }
     }
 
-    private String localAskFallback(String matchId,int inningsNumber,com.krikbuzz.entity.Inning inning,String question){
+    private String localAskFallback(String matchId,int inningsNumber,com.krikbuzz.entity.Inning inning,String question,boolean wicketWord){
         String q=question.toLowerCase(java.util.Locale.ROOT);
-        var inningsBalls=balls.findByMatchIdAndInningInningsNumberOrderBySeqAsc(matchId,inningsNumber);
+        var inningsBalls=latestContiguousBlock(balls.findByMatchIdAndInningInningsNumberOrderBySeqAsc(matchId,inningsNumber));
         if(q.contains("top scorer") || q.contains("highest individual") || q.contains("who scored the most")){
             var totals=new java.util.LinkedHashMap<String,Integer>();
             for(var ball:inningsBalls){
@@ -297,25 +299,44 @@ throw new GeminiHttpException(
             if(top==null) return "No runs have been scored by a named batsman in the available ball data.";
             return top.getKey()+" has scored "+top.getValue()+" runs, the highest individual total in the available ball data.";
         }
-        if(q.contains("wicket") || q.contains("out") ) return "The current innings has "+inning.getWickets()+" wicket"+(inning.getWickets()==1?"":"s")+".";
-        if(q.contains("score") || q.contains("how many runs") || q.matches(".*\\bruns\\b.*")) return "The score is "+inning.getTotalRuns()+" runs for "+inning.getWickets()+" wicket"+(inning.getWickets()==1?"":"s")+".";
-        if(q.contains("overs") || q.contains("completed over") || q.contains("how many over")){
-            int legal=inning.getLegalBalls();
-            return MatchService.formatOvers(legal)+" overs have been completed.";
-        }
+        // More specific intents first: "run rate" contains "run", "last over" contains "over".
         if(q.contains("run rate") || q.contains("current rr")){
             int legal=inning.getLegalBalls();
             double rr=legal==0?0.0:inning.getTotalRuns()/((double)legal/6.0);
             return String.format(java.util.Locale.ROOT,"The current run rate is %.2f runs per over.",rr);
         }
-        if(q.contains("last over") || q.contains("previous over")){
+        if(q.contains("last over") || q.contains("previous over") || q.contains("last completed over") || q.contains("what happened in the last")){
             int over=Math.max(0,inning.getLegalBalls()/6-(inning.getLegalBalls()%6==0?1:0));
             var last=balls.findByMatchIdAndInningInningsNumberAndOverNumberOrderBySeqAsc(matchId,inningsNumber,over);
-            if(last.isEmpty()) return "I don't have enough match data to answer that question.";
+            // Only count deliveries from the current cycle (latest contiguous seq block) so looped demo games don't mix.
+            var active=latestContiguousBlock(last);
+            if(active.isEmpty()) return "I don't have enough match data to answer that question.";
+            last=active;
             int runs=last.stream().mapToInt(Ball::getTotalRuns).sum();
             return "Over "+over+" had "+runs+" run"+(runs==1?"":"s")+".";
         }
+        if(q.contains("wicket") || wicketWord ) return "The current innings has "+inning.getWickets()+" wicket"+(inning.getWickets()==1?"":"s")+".";
+        if(q.contains("score") || q.contains("how many runs") || q.matches(".*\\bruns\\b.*")) return "The score is "+inning.getTotalRuns()+" runs for "+inning.getWickets()+" wicket"+(inning.getWickets()==1?"":"s")+".";
+        if(q.contains("overs") || q.contains("completed over") || q.contains("how many over")){
+            int legal=inning.getLegalBalls();
+            return MatchService.formatOvers(legal)+" overs have been completed.";
+        }
+        // "how many overs / runs / wickets" questions that mention runs only, fall through to score.
         return "I don't have enough match data to answer that question.";
+    }
+
+    /** Latest contiguous seq block: isolates the current demo cycle from older looped deliveries. */
+    private static java.util.List<Ball> latestContiguousBlock(java.util.List<Ball> list){
+        if(list==null || list.isEmpty()) return java.util.List.of();
+        int start=list.size()-1;
+        int prevSeq=list.get(start).getSeq();
+        for(int i=start-1;i>=0;i--){
+            int curSeq=list.get(i).getSeq();
+            if(prevSeq-curSeq>1) break;
+            start=i;
+            prevSeq=curSeq;
+        }
+        return list.subList(start,list.size());
     }
 
     public Map<String,Object> diagnostics(){

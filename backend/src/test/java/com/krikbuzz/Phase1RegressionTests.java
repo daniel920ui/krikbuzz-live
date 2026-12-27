@@ -1,14 +1,5 @@
 package com.krikbuzz;
 
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.never;
-import static org.mockito.Mockito.verify;
-import static org.mockito.Mockito.when;
-
 import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -19,7 +10,15 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import org.junit.jupiter.api.Test;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.http.HttpStatus;
@@ -276,6 +275,86 @@ class Phase1RegressionTests {
     }
 
     @Test
+    void simulatorCreditsEachDeliveryToTheBatsmanActuallyOnStrikeAndExposesBothBatsmen() throws Exception {
+        Object target = org.springframework.test.util.AopTestUtils.getTargetObject(simulator);
+        Field enabledField = SimulatorService.class.getDeclaredField("simulatorEnabled");
+        enabledField.setAccessible(true);
+        boolean previous = enabledField.getBoolean(target);
+        enabledField.setBoolean(target, true);
+        try {
+            // Produce one full over (6 legal balls plus wides/no-balls) through the real simulator.
+            int startLegal = currentLegalBalls();
+            for (int i = 0; i < 12; i++) {
+                simulator.generate();
+                if (currentLegalBalls() >= startLegal + 6) break;
+            }
+            var match = matches.findById("demo").orElseThrow();
+            var inn = innings.findByMatchIdAndInningsNumber("demo", match.getCurrentInnings()).orElseThrow();
+            var cycle = currentCycle(inn.getInningsNumber());
+            assertTrue(cycle.size() >= 6, "Expected at least a full over of deliveries");
+
+            // The persisted batsman on each ball must equal the striker derived from the balls before it.
+            var order = java.util.Arrays.asList(com.krikbuzz.service.BattingOrder.forTeam(inn.getBattingTeam()));
+            for (int i = 0; i < cycle.size(); i++) {
+                var stateBefore = com.krikbuzz.service.BattingState.replay(order, cycle.subList(0, i));
+                assertEquals(stateBefore.striker(), cycle.get(i).getBatsman(),
+                        "Ball seq " + cycle.get(i).getSeq() + " must be credited to the batsman on strike");
+            }
+
+            // The match API exposes both active batsmen with their stats, derived from the same balls.
+            var matchService = new com.krikbuzz.service.MatchService(matches, innings, balls);
+            var summary = matchService.getMatch("demo");
+            assertTrue(summary.containsKey("striker"), "match summary must expose the striker");
+            assertTrue(summary.containsKey("nonStriker"), "match summary must expose the non-striker");
+            var striker = (java.util.Map<String, Object>) summary.get("striker");
+            var nonStriker = (java.util.Map<String, Object>) summary.get("nonStriker");
+            assertEquals(Boolean.TRUE, striker.get("striker"));
+            assertEquals(Boolean.FALSE, nonStriker.get("striker"));
+            assertTrue(striker.get("name") != null && nonStriker.get("name") != null);
+            assertTrue(!striker.get("name").equals(nonStriker.get("name")), "Striker and non-striker must be different batsmen");
+
+            var card = matchService.getScorecard("demo");
+            var batting = (java.util.List<java.util.Map<String, Object>>) card.get("batting");
+            // The card lists the batters who have faced deliveries; right after a wicket the incoming
+            // striker may not have faced one yet, so only require the flag when he is listed.
+            boolean strikerInCard = batting.stream().anyMatch(row -> striker.get("name").equals(row.get("name")));
+            if (strikerInCard) {
+                assertTrue(batting.stream().anyMatch(row -> Boolean.TRUE.equals(row.get("striker"))), "scorecard must mark a striker");
+            }
+            assertTrue(card.containsKey("striker") && card.containsKey("nonStriker"));
+            for (var row : batting) {
+                // Stats come only from persisted balls: strike rate matches runs/balls.
+                int runs = ((Number) row.get("runs")).intValue();
+                int faced = ((Number) row.get("balls")).intValue();
+                double expected = faced == 0 ? 0.0 : runs * 100.0 / faced;
+                assertEquals(String.format(java.util.Locale.ROOT, "%.1f", expected), row.get("strikeRate"));
+            }
+        } finally {
+            enabledField.setBoolean(target, previous);
+        }
+    }
+
+    private int currentLegalBalls() {
+        var match = matches.findById("demo").orElseThrow();
+        return innings.findByMatchIdAndInningsNumber("demo", match.getCurrentInnings())
+                .map(Inning::getLegalBalls).orElse(0);
+    }
+
+    private List<Ball> currentCycle(int inningsNumber) {
+        var list = balls.findByMatchIdAndInningInningsNumberOrderBySeqAsc("demo", inningsNumber);
+        if (list.isEmpty()) return list;
+        int start = list.size() - 1;
+        int prev = list.get(start).getSeq();
+        for (int i = start - 1; i >= 0; i--) {
+            int cur = list.get(i).getSeq();
+            if (prev - cur > 1) break;
+            start = i;
+            prev = cur;
+        }
+        return list.subList(start, list.size());
+    }
+
+    @Test
     void aiCommentarySuccess429TimeoutAnd500DoNotBreakSocketOrPersistence() throws Exception {
         var match = new Match();
         match.setId("demo");
@@ -323,16 +402,70 @@ class Phase1RegressionTests {
         assertEquals(429, ai429.diagnostics().get("lastGeminiRequestStatus"));
         verify(socket429, never()).broadcast(any(), any());
 
-        // 3. Timeout / provider 500 trigger fallback cleanly without throwing.
+        // 3. A provider HTTP 500 triggers the provider-server fallback cleanly.
+        var ball500 = copyBall(ball);
+        var repo500 = mock(BallRepository.class);
+        var socket500 = mock(MatchWebSocketHandler.class);
+        when(repo500.findById(ball500.getId())).thenReturn(Optional.of(ball500));
+        var ai500 = aiWithResponse(repo500, socket500,
+                Mono.just(ClientResponse.create(HttpStatus.INTERNAL_SERVER_ERROR)
+                        .header("Content-Type", MediaType.APPLICATION_JSON_VALUE)
+                        .body("{\"error\":{\"status\":\"INTERNAL\",\"message\":\"provider unavailable\"}}")
+                        .build()));
+        ai500.generateCommentaryAsync(44, "fallback 500", "demo", ball500, 1);
+        assertEquals("fallback 500", ball500.getAiCommentary());
+        assertEquals("PROVIDER_SERVER_ERROR", ai500.diagnostics().get("lastErrorCategory"));
+        verify(socket500, never()).broadcast(any(), any());
+
+        // 4. A timeout also triggers fallback cleanly without throwing.
         var ballErr = copyBall(ball);
         var repoErr = mock(BallRepository.class);
         var socketErr = mock(MatchWebSocketHandler.class);
         when(repoErr.findById(ballErr.getId())).thenReturn(Optional.of(ballErr));
         var aiErr = aiWithResponse(repoErr, socketErr,
-                Mono.error(new RuntimeException("Read timeout")));
-        aiErr.generateCommentaryAsync(44, "fallback err", "demo", ballErr, 1);
+                Mono.never());
+        aiErr.generateCommentaryAsync(45, "fallback err", "demo", ballErr, 1);
         assertEquals("fallback err", ballErr.getAiCommentary());
         verify(socketErr, never()).broadcast(any(), any());
+    }
+
+    @Test
+    void askUsesConfiguredGeminiClientAndReturnsGroundedAnswer() throws Exception {
+        var ballRepo = mock(BallRepository.class);
+        var inningsRepo = mock(InningRepository.class);
+        var matchRepo = mock(MatchRepository.class);
+        var socket = mock(MatchWebSocketHandler.class);
+        var match = new Match();
+        match.setId("demo");
+        match.setCurrentInnings(1);
+        match.setTeamA("India");
+        match.setTeamB("Australia");
+        var inning = new Inning();
+        inning.setMatch(match);
+        inning.setInningsNumber(1);
+        inning.setTotalRuns(84);
+        inning.setWickets(3);
+        inning.setLegalBalls(60);
+        when(matchRepo.findById("demo")).thenReturn(Optional.of(match));
+        when(inningsRepo.findByMatchIdAndInningsNumber("demo", 1)).thenReturn(Optional.of(inning));
+        when(ballRepo.findByMatchIdAndInningInningsNumberOrderBySeqAsc("demo", 1)).thenReturn(List.of());
+
+        var request = new java.util.concurrent.atomic.AtomicReference<org.springframework.web.reactive.function.client.ClientRequest>();
+        var client = WebClient.builder().exchangeFunction(req -> {
+            request.set(req);
+            return Mono.just(ClientResponse.create(HttpStatus.OK)
+                    .header("Content-Type", MediaType.APPLICATION_JSON_VALUE)
+                    .body("{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"India are 84 for 3 after 10 overs.\"}]}}]}")
+                    .build());
+        }).build();
+        var ai = new AiService("test-only-key", "gemini-2.0-flash", ballRepo, inningsRepo, matchRepo, socket);
+        Field clientField = AiService.class.getDeclaredField("geminiClient");
+        clientField.setAccessible(true);
+        clientField.set(ai, client);
+
+        assertEquals("India are 84 for 3 after 10 overs.", ai.ask("demo", "What is the score?"));
+        assertEquals("/v1beta/models/gemini-2.0-flash:generateContent", request.get().url().getPath());
+        assertEquals("test-only-key", request.get().headers().getFirst("x-goog-api-key"));
     }
 
     private static AiService aiWithResponse(BallRepository ballRepo, MatchWebSocketHandler socket,
