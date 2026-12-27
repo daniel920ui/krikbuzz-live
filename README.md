@@ -37,3 +37,16 @@ npm run dev
 Open `http://localhost:3000`.
 
 Set `NEXT_PUBLIC_API_BASE_URL` to the deployed backend URL when required.
+
+
+## Test Login
+
+No fixed public test credentials are provided.
+Users can register through the application and log in with their own account.
+
+## AI Usage Log
+
+AI assistance was used during development for debugging,
+code review, documentation, and implementation guidance.
+All project code and features should be reviewed and understood
+by the project author.
